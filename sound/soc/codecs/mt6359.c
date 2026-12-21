@@ -6411,6 +6411,10 @@ static int mt6359_parse_dt(struct mt6359_priv *priv)
 						      "pmic_hpofs_cal");
 
 	ret = PTR_ERR_OR_ZERO(priv->hpofs_cal_auxadc);
+	
+	ret = of_property_read_u32(np, "mediatek,mic-type-2",
+				   &priv->mux_select[MUX_MIC_TYPE_2]);
+	of_node_put(np);
 	if (ret) {
 		if (ret != -EPROBE_DEFER)	//EPROBE_DEFER:517
 			dev_err(dev,
