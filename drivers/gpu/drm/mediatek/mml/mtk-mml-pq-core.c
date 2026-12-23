@@ -1292,7 +1292,7 @@ static void handle_comp_config_result(struct mml_pq_chan *chan,
 	if (unlikely(!ds_regs)) {
 		mml_pq_err("err: create ds_regs failed, size:%d\n",
 			result->ds_reg_cnt);
-		goto free_aal_curve;
+		goto free_hdr_curve;
 	}
 
 	ret = copy_from_user(ds_regs, result->ds_regs,
@@ -1330,14 +1330,14 @@ static void handle_comp_config_result(struct mml_pq_chan *chan,
 	mml_pq_msg("%s result end, result_id[%d] sub_task[%p]",
 		__func__, job->result_job_id, sub_task);
 	goto wake_up_prev_comp_config_task;
+free_color_regs:
+	kfree(color_regs);
+free_ds_regs:
+	kfree(ds_regs);
 free_hdr_curve:
 	kfree(hdr_curve);
 free_hdr_regs:
 	kfree(hdr_regs);
-free_ds_regs:
-	kfree(ds_regs);
-free_color_regs:
-	kfree(color_regs);
 free_aal_curve:
 	kfree(aal_curve);
 free_aal_regs:

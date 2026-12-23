@@ -4247,36 +4247,42 @@ struct mtk_raw_device *get_master_raw_dev(struct mtk_cam_device *cam,
 	return dev_get_drvdata(dev_master);
 }
 
-struct mtk_raw_device *get_slave_raw_dev(struct mtk_cam_device *cam,
-					 struct mtk_raw_pipeline *pipe)
+static struct mtk_raw_device *get_raw_slave_dev(struct mtk_cam_device *cam,
+						struct mtk_raw_pipeline *pipe,
+						unsigned int offset)
 {
+	struct mtk_raw_device *raw_dev;
 	struct device *dev_slave;
 	unsigned int i;
 
-	for (i = 0; i < cam->num_raw_drivers - 1; i++) {
-		if (pipe->enabled_raw & (1 << i)) {
-			dev_slave = cam->raw.devs[i + 1];
-			break;
-		}
-	}
+	i = get_master_raw_id(cam->num_raw_drivers, pipe->enabled_raw);
+	if (i >= cam->num_raw_drivers || offset >= cam->num_raw_drivers - i)
+		goto missing;
 
-	return dev_get_drvdata(dev_slave);
+	dev_slave = cam->raw.devs[i + offset];
+	if (!dev_slave)
+		goto missing;
+
+	raw_dev = dev_get_drvdata(dev_slave);
+	if (raw_dev)
+		return raw_dev;
+
+missing:
+	dev_warn(cam->dev, "RAW slave %u not available for mask %#x\n",
+		 offset, pipe->enabled_raw);
+	return NULL;
+}
+
+struct mtk_raw_device *get_slave_raw_dev(struct mtk_cam_device *cam,
+					 struct mtk_raw_pipeline *pipe)
+{
+	return get_raw_slave_dev(cam, pipe, 1);
 }
 
 struct mtk_raw_device *get_slave2_raw_dev(struct mtk_cam_device *cam,
 					  struct mtk_raw_pipeline *pipe)
 {
-	struct device *dev_slave;
-	unsigned int i;
-
-	for (i = 0; i < cam->num_raw_drivers; i++) {
-		if (pipe->enabled_raw & (1 << i)) {
-			dev_slave = cam->raw.devs[i + 2];
-			break;
-		}
-	}
-
-	return dev_get_drvdata(dev_slave);
+	return get_raw_slave_dev(cam, pipe, 2);
 }
 
 struct mtk_yuv_device *get_yuv_dev(struct mtk_raw_device *raw_dev)
@@ -5024,11 +5030,13 @@ void mtk_cam_sensor_switch_stop_reinit_hw(struct mtk_cam_ctx *ctx,
 		if (ctx->pipe->res_config.raw_num_used != 1) {
 			struct mtk_raw_device *raw_dev_slave =
 						get_slave_raw_dev(cam, ctx->pipe);
-			stream_on(raw_dev_slave, 0);
+			if (raw_dev_slave)
+				stream_on(raw_dev_slave, 0);
 			if (ctx->pipe->res_config.raw_num_used == 3) {
 				struct mtk_raw_device *raw_dev_slave2 =
 					get_slave2_raw_dev(cam, ctx->pipe);
-				stream_on(raw_dev_slave2, 0);
+				if (raw_dev_slave2)
+					stream_on(raw_dev_slave2, 0);
 			}
 		}
 	}
@@ -5105,11 +5113,13 @@ void mtk_cam_sensor_switch_stop_reinit_hw(struct mtk_cam_ctx *ctx,
 			if (ctx->pipe->res_config.raw_num_used != 1) {
 				struct mtk_raw_device *raw_dev_slave =
 				get_slave_raw_dev(cam, ctx->pipe);
-				initialize(raw_dev_slave, 1);
+				if (raw_dev_slave)
+					initialize(raw_dev_slave, 1);
 				if (ctx->pipe->res_config.raw_num_used == 3) {
 					struct mtk_raw_device *raw_dev_slave2 =
 						get_slave2_raw_dev(cam, ctx->pipe);
-					initialize(raw_dev_slave2, 1);
+					if (raw_dev_slave2)
+						initialize(raw_dev_slave2, 1);
 				}
 			}
 		}
@@ -5680,12 +5690,16 @@ int mtk_cam_s_data_dev_config(struct mtk_cam_request_stream_data *s_data,
 			if (raw->pipelines[i].res_config.raw_num_used != 1) {
 				struct mtk_raw_device *raw_dev_slave =
 						get_slave_raw_dev(cam, ctx->pipe);
+				if (!raw_dev_slave)
+					return -EINVAL;
 				raw_dev_slave->pipeline = &raw->pipelines[i];
 				dev_dbg(dev, "twin master/slave raw_id:%d/%d\n",
 					raw_dev->id, raw_dev_slave->id);
 				if (raw->pipelines[i].res_config.raw_num_used == 3) {
 					struct mtk_raw_device *raw_dev_slave2 =
 						get_slave2_raw_dev(cam, ctx->pipe);
+					if (!raw_dev_slave2)
+						return -EINVAL;
 					raw_dev_slave2->pipeline = &raw->pipelines[i];
 					dev_dbg(dev, "triplet m/s/s2 raw_id:%d/%d/%d\n",
 						raw_dev->id, raw_dev_slave->id, raw_dev_slave2->id);
@@ -5974,12 +5988,16 @@ int mtk_cam_dev_config(struct mtk_cam_ctx *ctx, bool streaming, bool config_pipe
 			if (raw->pipelines[i].res_config.raw_num_used != 1) {
 				struct mtk_raw_device *raw_dev_slave =
 						get_slave_raw_dev(cam, ctx->pipe);
+				if (!raw_dev_slave)
+					return -EINVAL;
 				raw_dev_slave->pipeline = &raw->pipelines[i];
 				dev_dbg(dev, "twin master/slave raw_id:%d/%d\n",
 					raw_dev->id, raw_dev_slave->id);
 				if (raw->pipelines[i].res_config.raw_num_used == 3) {
 					struct mtk_raw_device *raw_dev_slave2 =
 						get_slave2_raw_dev(cam, ctx->pipe);
+					if (!raw_dev_slave2)
+						return -EINVAL;
 					raw_dev_slave2->pipeline = &raw->pipelines[i];
 					dev_dbg(dev, "triplet m/s/s2 raw_id:%d/%d/%d\n",
 						raw_dev->id, raw_dev_slave->id, raw_dev_slave2->id);
@@ -6618,11 +6636,13 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 			if (ctx->pipe->res_config.raw_num_used != 1) {
 				struct mtk_raw_device *raw_dev_slave =
 							get_slave_raw_dev(cam, ctx->pipe);
-				initialize(raw_dev_slave, 1);
+				if (raw_dev_slave)
+					initialize(raw_dev_slave, 1);
 				if (ctx->pipe->res_config.raw_num_used == 3) {
 					struct mtk_raw_device *raw_dev_slave2 =
 						get_slave2_raw_dev(cam, ctx->pipe);
-					initialize(raw_dev_slave2, 1);
+					if (raw_dev_slave2)
+						initialize(raw_dev_slave2, 1);
 				}
 			}
 		}
@@ -6880,11 +6900,13 @@ int mtk_cam_ctx_stream_on(struct mtk_cam_ctx *ctx)
 			if (ctx->pipe->res_config.raw_num_used != 1) {
 				struct mtk_raw_device *raw_dev_slave =
 				get_slave_raw_dev(cam, ctx->pipe);
-				initialize(raw_dev_slave, 1);
+				if (raw_dev_slave)
+					initialize(raw_dev_slave, 1);
 				if (ctx->pipe->res_config.raw_num_used == 3) {
 					struct mtk_raw_device *raw_dev_slave2 =
 						get_slave2_raw_dev(cam, ctx->pipe);
-					initialize(raw_dev_slave2, 1);
+					if (raw_dev_slave2)
+						initialize(raw_dev_slave2, 1);
 				}
 			}
 		}
@@ -7091,11 +7113,13 @@ int mtk_cam_ctx_stream_off(struct mtk_cam_ctx *ctx)
 		if (ctx->pipe->res_config.raw_num_used != 1) {
 			struct mtk_raw_device *raw_dev_slave =
 						get_slave_raw_dev(cam, ctx->pipe);
-			stream_on(raw_dev_slave, 0);
+			if (raw_dev_slave)
+				stream_on(raw_dev_slave, 0);
 			if (ctx->pipe->res_config.raw_num_used == 3) {
 				struct mtk_raw_device *raw_dev_slave2 =
 					get_slave2_raw_dev(cam, ctx->pipe);
-				stream_on(raw_dev_slave2, 0);
+				if (raw_dev_slave2)
+					stream_on(raw_dev_slave2, 0);
 			}
 		}
 	}

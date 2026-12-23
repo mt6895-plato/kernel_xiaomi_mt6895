@@ -7032,8 +7032,11 @@ static void msync_add_frame_time(struct mtk_drm_crtc *mtk_crtc,
 		fps = drm_mode_vrefresh(mode);
 		time_diff = msync_dy->record[msync_dy->record_index].time -
 			msync_dy->record[last_msync_idx].time;
-		DDPDBG("[Msync] min fps:%f, fps:%d, time_diff:%d\n", MSYNC_MIN_FPS, fps, time_diff);
-		if (1000 * 1000 * 1000 / MSYNC_MIN_FPS < time_diff) {
+		DDPDBG("[Msync] min fps:%u.%u, fps:%u, time_diff:%llu\n",
+			(unsigned int)(MSYNC_MIN_FPS_X10 / 10),
+			(unsigned int)(MSYNC_MIN_FPS_X10 % 10),
+			fps, (unsigned long long)time_diff);
+		if (10000000000ULL / MSYNC_MIN_FPS_X10 < time_diff) {
 			msync_dy->record[msync_dy->record_index].low_frame = true;
 			DDPDBG("[Msync] low_frame = true\n");
 		} else {
@@ -9379,7 +9382,7 @@ void mtk_gce_backup_slot_backup(struct mtk_drm_crtc *mtk_crtc)
 	size_t size;
 	struct dummy_mapping *table;
 	unsigned int mmsys_id = 0, reg_val;
-	unsigned int *dummy_backup;
+	unsigned int *dummy_backup = NULL;
 	int i;
 
 	mmsys_id = mtk_get_mmsys_id(crtc);
