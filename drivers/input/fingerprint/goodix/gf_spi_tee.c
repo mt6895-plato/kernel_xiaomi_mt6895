@@ -1,12 +1,13 @@
 /*
- * Copyright (C) 2013-2016, Shenzhen Huiding Technology Co., Ltd.
+ * Copyright (C) 2022 Xiaomi, Inc.
  * All Rights Reserved.
  */
-#define GOODIX_DRM_INTERFACE_WA
+// #define GOODIX_DRM_INTERFACE_WA
 #include <linux/device.h>
 #include <linux/mutex.h>
 #include <linux/io.h>
 #include <linux/gpio.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/fb.h>
 #include <linux/interrupt.h>
 #include <linux/types.h>
@@ -33,6 +34,7 @@
 #include <linux/of.h>
 #include <linux/of_irq.h>
 #include <linux/of_platform.h>
+#include <linux/platform_device.h>
 #endif
 
 #ifdef CONFIG_COMPAT
@@ -85,7 +87,7 @@
 
 #define GF_NETLINK_ROUTE 29	/* for GF test temporary, need defined in include/uapi/linux/netlink.h */
 #define MAX_NL_MSG_LEN 16
-#define goodix_opt
+// #define goodix_opt
 /*************************************************************/
 
 /* align=2, 2 bytes align */
@@ -249,7 +251,14 @@ static int gf_get_gpio_dts_info(struct gf_device *gf_dev)
 
 	gf_debug(DEBUG_LOG, "%s, from dts pinctrl\n", __func__);
 
-	node = of_find_compatible_node(NULL, NULL, "mediatek,goodix-fp");
+	/* Donor DT also has a resource-less /soc/fingerprint placeholder. */
+	for_each_compatible_node(node, NULL, "mediatek,goodix-fp") {
+		if (of_device_is_available(node) &&
+		    of_find_property(node, "pinctrl-0", NULL) &&
+		    of_find_property(node, "interrupts", NULL))
+			break;
+	}
+
 	gf_debug(ERR_LOG, "[gf][goodix_test] %s node = %p\n", __func__, node);
 	if (node) {
 		virq = irq_of_parse_and_map(node, 0);
@@ -268,20 +277,26 @@ static int gf_get_gpio_dts_info(struct gf_device *gf_dev)
 #endif
 		pdev = of_find_device_by_node(node);
 		if (pdev) {
+			dev_info(&pdev->dev, "fingerprint node lookup=%pOF device=%pOF pinctrl0=%d\n", node, pdev->dev.of_node, !!of_find_property(pdev->dev.of_node, "pinctrl-0", NULL));
 			gf_dev->pinctrl_gpios = pinctrl_get(&pdev->dev);
+			put_device(&pdev->dev);
+			of_node_put(node);
 			if (IS_ERR(gf_dev->pinctrl_gpios)) {
 				ret = PTR_ERR(gf_dev->pinctrl_gpios);
 				gf_debug(ERR_LOG,
-					 "%s can't find fingerprint pinctrl\n",
-					 __func__);
+					 "%s can't find fingerprint pinctrl: %d\n",
+					 __func__, ret);
 				return ret;
 			}
 		} else {
 			gf_debug(ERR_LOG, "%s platform device is null\n",
 				 __func__);
+			of_node_put(node);
+			return -ENODEV;
 		}
 	} else {
-		gf_debug(ERR_LOG, "%s device node is null\n", __func__);
+//		gf_debug(ERR_LOG, "%s device node is null\n", __func__);
+		return -ENODEV;
 	}
 
 	gf_dev->pins_irq =
@@ -349,7 +364,10 @@ static int gf_get_gpio_dts_info(struct gf_device *gf_dev)
 		gf_debug(ERR_LOG,
 			 "%s can't find fingerprint pinctrl pins_spi_cs\n",
 			 __func__);
-		return ret;
+		// return ret;
+	}
+	else {
+		pinctrl_select_state(gf_dev->pinctrl_gpios, gf_dev->pins_spi_cs);
 	}
 	gf_debug(DEBUG_LOG, "%s, get pinctrl success!\n", __func__);
 #endif
@@ -371,6 +389,7 @@ static int gf_get_sensor_dts_info(void)
 		return -ENODEV;
 	}
 
+	of_node_put(node);
 	return 0;
 }
 
@@ -399,7 +418,7 @@ static void gf_hw_power_enable(struct gf_device *gf_dev, u8 onoff)
 		enable = 1;
 	}
 }
-
+/*
 static int gf_set_spi_cs_mode(struct gf_device *gf_dev)
 {
 	int ret = 0;
@@ -417,6 +436,7 @@ static int gf_set_spi_cs_mode(struct gf_device *gf_dev)
 	}
 	return ret;
 }
+*/
 
 static void gf_spi_clk_enable(struct gf_device *gf_dev, u8 bonoff)
 {
@@ -451,12 +471,20 @@ static void gf_irq_gpio_cfg(struct gf_device *gf_dev)
 #ifdef CONFIG_OF
 	struct device_node *node;
 
-	node = of_find_compatible_node(NULL, NULL, "mediatek,goodix-fp");
+	/* Donor DT also has a resource-less /soc/fingerprint placeholder. */
+	for_each_compatible_node(node, NULL, "mediatek,goodix-fp") {
+		if (of_device_is_available(node) &&
+		    of_find_property(node, "pinctrl-0", NULL) &&
+		    of_find_property(node, "interrupts", NULL))
+			break;
+	}
+
 	if (node) {
 		gf_dev->irq_num = irq_of_parse_and_map(node, 0);
 		gf_debug(INFO_LOG, "%s, gf_irq = %d\n", __func__,
 			 gf_dev->irq_num);
 		gf_dev->irq = gf_dev->irq_num;
+		of_node_put(node);
 	} else
 		gf_debug(ERR_LOG, "%s can't find compatible node\n", __func__);
 
@@ -1027,6 +1055,7 @@ static long gf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		}
 
 		if (GF_KEY_HOME == gf_key.key) {
+			gf_debug (DEBUG_LOG, "input report key event single or double click");
 			input_report_key(gf_dev->input, key_input,
 					 gf_key.value);
 			input_sync(gf_dev->input);
@@ -1277,10 +1306,6 @@ static ssize_t gf_debug_show(struct device *dev,
 static void unblank_work(struct work_struct *work)
 {
 	gf_debug(INFO_LOG, " entry %s line %d \n", __func__, __LINE__);
-	//mtkfb_prim_panel_unblank(200);
-	//mtkfb_prim_panel_unblank(200);
-	//dsi_bridge_interface_enable(FP_UNLOCK_REJECTION_TIMEOUT);
-	//mtk_dsi_enable_ext_interface(FP_UNLOCK_REJECTION_TIMEOUT);
 	mtk_drm_early_resume(FP_UNLOCK_REJECTION_TIMEOUT);
 }
 #endif
@@ -1307,7 +1332,7 @@ static void freq_release_timer(unsigned long arg)
 	schedule_work(&fp_freq_work);
 }
 
-static int freq_hold(int sec)
+static int freq_hold(struct gf_device *gf_dev, int sec)
 {
 
 	int i;
@@ -1336,9 +1361,14 @@ static ssize_t performance_store(struct device *dev,
 				 struct device_attribute *attr, const char *buf,
 				 size_t count)
 {
+	struct gf_device *gf_dev = dev_get_drvdata(dev);
+
+	if (!gf_dev || !gf_dev->input)
+		return -ENODEV;
+
 	if (!strncmp(buf, "1", count)) {
 		gf_debug(INFO_LOG, "finger down in authentication/enroll\n");
-		//freq_hold(1);
+		//freq_hold(gf_dev, 1);
 		schedule_work(&fp_display_work);//notify display power on
 	} else if (!strncmp(buf, "0", 1)) {
 		gf_debug(INFO_LOG, "finger up in authentication/enroll\n");
@@ -2219,26 +2249,32 @@ static int gf_probe(struct spi_device *spi)
 	if (gf_dev->spi_buffer == NULL) {
 		status = -ENOMEM;
 		gf_debug(ERR_LOG, "malloc spi buffer fail");
-		goto err_freqbuff;
+		goto err_regulator;
 	}
 
 #ifdef CONFIG_PRODUCT_PLATO_FP
 	//buck = regulator_get(NULL, "VFP");
 	buck = regulator_get(NULL, "mt6368_vfp");
-	if (buck == NULL) {
+	if (IS_ERR(buck)) {
+		status = PTR_ERR(buck);
+		buck = NULL;
 		gf_debug(INFO_LOG, "regulator_get plato vfp fail");
-		goto err_freqbuff;
+		goto err_regulator;
 	}
 	buck1v8 = regulator_get(NULL, "mt6363_vufs18");
-	if (buck1v8 == NULL) {
+	if (IS_ERR(buck1v8)) {
+		status = PTR_ERR(buck1v8);
+		buck1v8 = NULL;
 		gf_debug(INFO_LOG, "regulator_get plato vufs fail");
-		goto err_freqbuff;
+		goto err_regulator;
 	}
 #else
 	buck = regulator_get(NULL, "mt6373_vfp");
-	if (buck == NULL) {
+	if (IS_ERR(buck)) {
+		status = PTR_ERR(buck);
+		buck = NULL;
 		gf_debug(INFO_LOG, "regulator_get daumier vfp fail");
-		goto err_freqbuff;
+		goto err_regulator;
 	}
 #endif
 #if defined(CONFIG_GOODIX_G6_SENSOR) || defined(CONFIG_PRODUCT_DAUMIER_FP)
@@ -2251,17 +2287,17 @@ static int gf_probe(struct spi_device *spi)
 #endif
 	if (status < 0) {
 		gf_debug(INFO_LOG, "regulator_set fail");
-		goto err_freqbuff;
+		goto err_regulator;
 	}
 	status = regulator_set_load(buck, 200000);
 	if (status < 0) {
 		gf_debug(INFO_LOG, "regulator_set_load failed");
-		goto err_freqbuff;
+		goto err_regulator;
 	}
 	status = regulator_enable(buck);
 	if (status < 0) {
 		gf_debug(ERR_LOG, "%s, regulator_enable fail!!\n", __func__);
-		goto err_freqbuff;
+		goto err_regulator;
 	}
 	status = regulator_get_voltage(buck);
 	gf_debug(ERR_LOG, "%s, regulator_value %d!!\n", __func__,status);
@@ -2269,29 +2305,35 @@ static int gf_probe(struct spi_device *spi)
 #ifdef CONFIG_PRODUCT_PLATO_FP
 	if (status_1v8 < 0) {
 		gf_debug(INFO_LOG, "regulator_set  1v8 fail");
-		goto err_freqbuff;
+		goto err_regulator;
 	}
 	/*status_1v8 = regulator_set_load(buck1v8, 200000);
 	if (status_1v8 < 0) {
 		gf_debug(INFO_LOG, "regulator_set_load 1v8 failed");
-		goto err_freqbuff;
+		goto err_regulator;
 	}*/
 	status_1v8 = regulator_enable(buck1v8);
 	if (status_1v8 < 0) {
 		gf_debug(ERR_LOG, "%s, regulator_enable plato vfs fail!!\n", __func__);
-		goto err_freqbuff;
+		goto err_regulator;
 	}
 	status_1v8 = regulator_get_voltage(buck1v8);
 	gf_debug(ERR_LOG, "%s, regulator_value %d!!\n", __func__,status_1v8);
 #endif
-	/* get gpio info from dts or defination */
-
-	gf_get_gpio_dts_info(gf_dev);
+	/* Get GPIO/pinctrl resources from the active fingerprint DT node. */
+	status = gf_get_gpio_dts_info(gf_dev);
+	if (status) {
+		dev_err(&spi->dev, "fingerprint pinctrl setup failed: %d\n",
+			status);
+		if (!IS_ERR_OR_NULL(gf_dev->pinctrl_gpios))
+			pinctrl_put(gf_dev->pinctrl_gpios);
+		goto err_regulator;
+	}
 	gf_get_sensor_dts_info();
+	spi_set_drvdata(spi, gf_dev);
 	pr_err("%s %d now get dts info done!", __func__, __LINE__);
 	/*enable the power */
 	gf_hw_power_enable(gf_dev, 1);
-	gf_set_spi_cs_mode(gf_dev);
 	gf_bypass_flash_gpio_cfg();
 
 	pr_err("%s %d now enable spi clk API", __func__, __LINE__);
@@ -2306,7 +2348,7 @@ static int gf_probe(struct spi_device *spi)
 		gf_debug(ERR_LOG, "%s, Failed to create authen_fd node.\n",
 			 __func__);
 		status = -ENODEV;
-		goto err_buf;
+		goto err_power;
 	} else {
 		gf_debug(INFO_LOG, "%s, Success create authen_fd node.\n",
 			 __func__);
@@ -2332,24 +2374,9 @@ static int gf_probe(struct spi_device *spi)
 		//workaround to solve two spi device
 		pr_err("%s cannot find the sensor,now exit\n", __func__);
 		spi_fingerprint = spi;
-		gf_hw_power_enable(gf_dev, 0);
-#ifdef CONFIG_PRODUCT_PLATO_FP
-		regulator_disable(buck);
-		regulator_set_load(buck, 0);
-		regulator_put(buck);
-		regulator_disable(buck1v8);
-		// regulator_set_load(buck1v8, 0);
-		regulator_put(buck1v8);
-#endif
-		gf_spi_clk_enable(gf_dev, 0);
-		kfree(gf_dev->spi_buffer);
-		mutex_destroy(&gf_dev->buf_lock);
-		mutex_destroy(&gf_dev->release_lock);
-		spi_set_drvdata(spi, NULL);
-		gf_dev->spi = NULL;
-		kfree(gf_dev);
-		gf_dev = NULL;
-		return 0;
+		/* No Goodix chip: release resources but keep the legacy probe result. */
+		status = 0;
+		goto err_power;
 
 	} else {
 		goodix_fp_exist = true;
@@ -2542,16 +2569,33 @@ err_fw:
 #endif
 #endif
 //err_readid:
-	pr_err("%s cannot find the sensor,now exit\n", __func__);
+err_power:
+	sysfs_remove_group(&spi->dev.kobj, &performance_attr_group);
 	gf_hw_power_enable(gf_dev, 0);
 	gf_spi_clk_enable(gf_dev, 0);
+	if (!IS_ERR_OR_NULL(gf_dev->pinctrl_gpios))
+		pinctrl_put(gf_dev->pinctrl_gpios);
+err_regulator:
+#ifdef CONFIG_PRODUCT_PLATO_FP
+	if (!IS_ERR_OR_NULL(buck1v8)) {
+		regulator_disable(buck1v8);
+		regulator_put(buck1v8);
+		buck1v8 = NULL;
+	}
+#endif
+	if (!IS_ERR_OR_NULL(buck)) {
+		regulator_disable(buck);
+		regulator_set_load(buck, 0);
+		regulator_put(buck);
+		buck = NULL;
+	}
 	kfree(gf_dev->spi_buffer);
 err_freqbuff:
 	// kfree(freq_to_set);
 err_buf:
 	mutex_destroy(&gf_dev->buf_lock);
 	mutex_destroy(&gf_dev->release_lock);
-	//spi_set_drvdata(spi, NULL);
+	spi_set_drvdata(spi, NULL);
 	gf_dev->spi = NULL;
 	kfree(gf_dev);
 	gf_dev = NULL;
@@ -2568,7 +2612,9 @@ static int gf_remove(struct spi_device *spi)
 
 	FUNC_ENTRY();
 
-	wakeup_source_unregister(fp_wakesrc);
+	if (!gf_dev)
+		return 0;
+	sysfs_remove_group(&spi->dev.kobj, &performance_attr_group);
 	/* make sure ops on existing fds can abort cleanly */
 	if (gf_dev->irq) {
 		free_irq(gf_dev->irq, gf_dev);
@@ -2584,6 +2630,10 @@ static int gf_remove(struct spi_device *spi)
 	mi_disp_unregister_client(&gf_dev->notifier);
 #endif
 #endif
+#ifndef GOODIX_DRM_INTERFACE_WA
+	cancel_work_sync(&fp_display_work);
+#endif
+	wakeup_source_unregister(fp_wakesrc);
 
 	if (gf_dev->input == NULL) {
 		kfree(gf_dev);
